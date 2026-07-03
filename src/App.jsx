@@ -737,19 +737,23 @@ export default function App() {
         format: [firstViewport.width, firstViewport.height]
       });
 
+      // Create a single canvas outside the loop and reuse it to conserve memory
+      const canvas = document.createElement('canvas');
+      const context = canvas.getContext('2d');
+
       for (let p = 1; p <= totalPages; p++) {
-        const page = await pdfDoc.getPage(p);
+        let page = await pdfDoc.getPage(p);
         const originalViewport = page.getViewport({ scale: 1.0 });
         
-        // Render at scale 2.0 for higher quality and sharp text in PDF
-        const exportScale = 2.0;
+        // Dynamically adjust scale & quality based on total pages to prevent Out of Memory crashes
+        const exportScale = totalPages > 20 ? 1.0 : (totalPages > 8 ? 1.3 : 1.7);
+        const quality = totalPages > 20 ? 0.75 : (totalPages > 8 ? 0.80 : 0.85);
+        
         const viewport = page.getViewport({ scale: exportScale });
 
-        // Create canvas to render the page
-        const canvas = document.createElement('canvas');
+        // Resizing the canvas resets its size and clears memory
         canvas.width = viewport.width;
         canvas.height = viewport.height;
-        const context = canvas.getContext('2d');
 
         // Draw white background to avoid black JPEG outputs (especially if PDF has transparent background)
         context.fillStyle = '#ffffff';
@@ -841,13 +845,24 @@ export default function App() {
           });
         }
 
-        const imgData = canvas.toDataURL('image/jpeg', 0.95);
+        let imgData = canvas.toDataURL('image/jpeg', quality);
 
         if (p > 1) {
           pdf.addPage([originalViewport.width, originalViewport.height], 'p');
         }
-        pdf.addImage(imgData, 'JPEG', 0, 0, originalViewport.width, originalViewport.height);
+        pdf.addImage(imgData, 'JPEG', 0, 0, originalViewport.width, originalViewport.height, undefined, 'FAST');
+        
+        // Clean up resources immediately to free up memory
+        imgData = null;
+        if (page.cleanup) {
+          page.cleanup();
+        }
+        page = null;
       }
+
+      // Clear internal reference to canvas
+      canvas.width = 0;
+      canvas.height = 0;
 
       pdf.save(`${file.name.replace('.pdf', '')}_translated_${targetLang}.pdf`);
     } catch (error) {
