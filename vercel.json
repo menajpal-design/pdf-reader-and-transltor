@@ -1,0 +1,12 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/translate",
+      "destination": "/api/translate.js"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ]
+}
