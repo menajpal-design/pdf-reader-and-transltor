@@ -75,11 +75,15 @@ export default function App() {
   const [exportingPDF, setExportingPDF] = useState(false);
   const [copiedTextId, setCopiedTextId] = useState(null);
   const [speakingParaId, setSpeakingParaId] = useState(null);
+  const [speakingMode, setSpeakingMode] = useState(null); // 'page' | 'book' | 'single' | null
+  const [showSoundMenu, setShowSoundMenu] = useState(false);
   const [ocrLoading, setOcrLoading] = useState(false);
   const [ocrProgress, setOcrProgress] = useState(0);
 
   const canvasRef = useRef(null);
   const renderTaskRef = useRef(null);
+  const soundMenuRef = useRef(null);
+  const isAutoPageFlipRef = useRef(false);
 
   // Apply Theme class to document root
   useEffect(() => {
@@ -868,14 +872,33 @@ export default function App() {
   const stopTTS = () => {
     window.speechSynthesis.cancel();
     setSpeakingParaId(null);
+    setSpeakingMode(null);
     setTtsQueue([]);
     setTtsIndex(-1);
   };
+
+  // Close dropdown on click outside
+  useEffect(() => {
+    const handleClickOutside = (event) => {
+      if (soundMenuRef.current && !soundMenuRef.current.contains(event.target)) {
+        setShowSoundMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
 
   // Play next item in TTS queue
   useEffect(() => {
     if (ttsIndex >= 0 && ttsIndex < ttsQueue.length) {
       const item = ttsQueue[ttsIndex];
+      
+      // Auto page flip for book reading mode
+      if (item.page && item.page !== pageNum) {
+        isAutoPageFlipRef.current = true;
+        setPageNum(item.page);
+      }
+
       setSpeakingParaId(item.id);
       
       const utterance = new SpeechSynthesisUtterance(item.text);
@@ -926,6 +949,7 @@ export default function App() {
     } else if (ttsIndex >= ttsQueue.length && ttsQueue.length > 0) {
       // Done playing
       setSpeakingParaId(null);
+      setSpeakingMode(null);
       setTtsQueue([]);
       setTtsIndex(-1);
     }
@@ -933,6 +957,13 @@ export default function App() {
 
   // Stop speaking when user changes page, tab, or language
   useEffect(() => {
+    if (isAutoPageFlipRef.current) {
+      // It was an automatic page flip, so don't stop the speech!
+      // Reset the ref for the next flip
+      isAutoPageFlipRef.current = false;
+      return;
+    }
+
     stopTTS();
     return () => {
       window.speechSynthesis.cancel();
@@ -946,6 +977,7 @@ export default function App() {
     }
 
     stopTTS();
+    setSpeakingMode('single');
 
     // Create queue with a single item
     setTtsQueue([{ id, text }]);
@@ -956,7 +988,7 @@ export default function App() {
   };
 
   const handleSpeakPage = () => {
-    if (speakingParaId === 'page' || (ttsQueue.length > 1 && speakingParaId)) {
+    if (speakingMode === 'page' || speakingMode === 'book') {
       stopTTS();
       return;
     }
@@ -967,14 +999,50 @@ export default function App() {
     // Create queue of paragraphs for sequential speaking
     const queue = pageData.paragraphs.map(p => ({
       id: p.id,
-      text: p.translated || p.text
+      text: p.translated || p.text,
+      page: pageNum
     }));
 
     if (queue.length === 0) return;
 
     stopTTS();
+    setSpeakingMode('page');
     setTtsQueue(queue);
     // Use setTimeout to ensure previous speak was fully cancelled and state cleaned up
+    setTimeout(() => {
+      setTtsIndex(0);
+    }, 100);
+  };
+
+  const handleSpeakFullBook = () => {
+    if (speakingMode === 'book') {
+      stopTTS();
+      return;
+    }
+
+    // Build a queue from all translated pages
+    const fullQueue = [];
+    for (let p = 1; p <= totalPages; p++) {
+      const pageData = pageTranslations[p];
+      if (pageData && pageData.status === 'done' && pageData.paragraphs) {
+        pageData.paragraphs.forEach(para => {
+          fullQueue.push({
+            id: para.id,
+            text: para.translated || para.text,
+            page: p
+          });
+        });
+      }
+    }
+
+    if (fullQueue.length === 0) {
+      alert("কোনো অনূদিত পৃষ্ঠা পাওয়া যায়নি। অনুগ্রহ করে প্রথমে পৃষ্ঠা অনুবাদ করুন।");
+      return;
+    }
+
+    stopTTS();
+    setSpeakingMode('book');
+    setTtsQueue(fullQueue);
     setTimeout(() => {
       setTtsIndex(0);
     }, 100);
@@ -1052,6 +1120,53 @@ export default function App() {
             >
               {overlayMode ? <EyeOff size={18} /> : <Eye size={18} />}
             </button>
+
+            <span className="control-divider"></span>
+
+            <div ref={soundMenuRef} className="sound-dropdown-container">
+              <button 
+                className={`control-btn ${speakingMode === 'page' || speakingMode === 'book' ? 'active' : ''}`} 
+                onClick={() => setShowSoundMenu(!showSoundMenu)}
+                title="পড়ার কন্ট্রোল ও ভয়েস অপশন"
+              >
+                {speakingMode === 'page' || speakingMode === 'book' ? <VolumeX size={18} /> : <Volume2 size={18} />}
+              </button>
+
+              {showSoundMenu && (
+                <div className="sound-dropdown-menu">
+                  <div className="sound-dropdown-header">
+                    🔊 পড়ার কন্ট্রোল
+                  </div>
+                  
+                  <button 
+                    className="sound-dropdown-item" 
+                    onClick={() => {
+                      handleSpeakPage();
+                      setShowSoundMenu(false);
+                    }}
+                    disabled={!getActivePageTranslation() || getActivePageTranslation().status !== 'done'}
+                  >
+                    <span>📄 এই পৃষ্ঠাটি পড়ুন</span>
+                  </button>
+
+                  <button 
+                    className="sound-dropdown-item" 
+                    onClick={() => {
+                      handleSpeakFullBook();
+                      setShowSoundMenu(false);
+                    }}
+                  >
+                    <span>📚 সম্পূর্ণ বই পড়ুন</span>
+                  </button>
+                  
+                  <div className="sound-dropdown-divider"></div>
+                  
+                  <div className="sound-dropdown-lang">
+                    🗣️ পড়ার ভাষা: <b>{LANGUAGES[targetLang]}</b>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -1279,20 +1394,20 @@ export default function App() {
                 <div className="sidebar-actions" style={{ display: 'flex', gap: '8px' }}>
                   {getActivePageTranslation() && getActivePageTranslation().status === 'done' ? (
                     <button 
-                      className={`sidebar-btn ${speakingParaId === 'page' ? 'active' : ''}`}
+                      className={`sidebar-btn ${speakingMode === 'page' ? 'active' : ''}`}
                       onClick={handleSpeakPage}
                       style={{ 
                         flex: 1.2,
                         height: '38px',
-                        background: speakingParaId === 'page' ? 'var(--accent-grad)' : 'var(--success-grad)', 
+                        background: speakingMode === 'page' ? 'var(--accent-grad)' : 'var(--success-grad)', 
                         color: '#fff',
                         border: 'none',
                         boxShadow: '0 4px 10px var(--primary-glow)',
                         fontSize: '0.8rem'
                       }}
                     >
-                      {speakingParaId === 'page' ? <VolumeX size={15} /> : <Volume2 size={15} />}
-                      <span>{speakingParaId === 'page' ? 'রিড থামান' : 'পৃষ্ঠা রিড করুন'}</span>
+                      {speakingMode === 'page' ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                      <span>{speakingMode === 'page' ? 'রিড থামান' : 'পৃষ্ঠা রিড করুন'}</span>
                     </button>
                   ) : (
                     <button 
